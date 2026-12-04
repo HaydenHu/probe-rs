@@ -27,6 +27,15 @@ use nusb::DeviceInfo;
 /// assert_eq!(selector.product_id, 0x1337);
 /// ```
 ///
+/// Network probes can be named directly:
+///
+/// ```
+/// use std::str::FromStr;
+/// let elaphure: probe_rs::probe::DebugProbeSelector = "elaphurelink:dap.local".parse().unwrap();
+/// assert_eq!((elaphure.vendor_id, elaphure.product_id), (0x0000, 0x0002));
+/// assert_eq!(elaphure.serial_number.as_deref(), Some("dap.local"));
+/// ```
+///
 /// With interface number:
 /// ```
 /// use std::str::FromStr;
@@ -146,6 +155,39 @@ impl DebugProbeSelector {
 impl std::str::FromStr for DebugProbeSelector {
     type Err = DebugProbeSelectorParseError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
+        // Named network backends are easier to remember than the placeholder
+        // USB ids used internally. `elaphurelink:dap.local` is the same probe
+        // as `0000:0002:dap.local`, and `tcp:host:port` is `0000:0001:host:port`.
+        // The addresses are passed through verbatim, including any port.
+        for prefix in ["elaphurelink:", "elaphure:", "elink:"] {
+            if let Some(address) = s.strip_prefix(prefix) {
+                let address = address.trim();
+                if address.is_empty() {
+                    return Err(DebugProbeSelectorParseError::Format);
+                }
+                return Ok(Self {
+                    vendor_id: 0x0000,
+                    product_id: 0x0002,
+                    serial_number: Some(address.to_owned()),
+                    interface: None,
+                    usb_location: None,
+                });
+            }
+        }
+        if let Some(address) = s.strip_prefix("tcp:") {
+            let address = address.trim();
+            if address.is_empty() {
+                return Err(DebugProbeSelectorParseError::Format);
+            }
+            return Ok(Self {
+                vendor_id: 0x0000,
+                product_id: 0x0001,
+                serial_number: Some(address.to_owned()),
+                interface: None,
+                usb_location: None,
+            });
+        }
+
         // Split into at most 3 parts: VID, PID, Serial.
         // We limit the number of splits to allow for colons in the
         // serial number (EspJtag uses MAC address)
@@ -367,5 +409,33 @@ mod test {
         let selector: DebugProbeSelector = "0403:6010:ABCD1234".parse().unwrap();
         assert_eq!(selector.interface, None);
         assert_eq!(selector.to_string(), "0403:6010:ABCD1234");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_network_probes_parse_to_the_internal_ids() {
+        let elink: DebugProbeSelector = "elaphurelink:dap.local".parse().unwrap();
+        assert_eq!(elink.vendor_id, 0x0000);
+        assert_eq!(elink.product_id, 0x0002);
+        assert_eq!(elink.serial_number.as_deref(), Some("dap.local"));
+
+        let with_port: DebugProbeSelector = "elink:192.168.5.5:3240".parse().unwrap();
+        assert_eq!(with_port.product_id, 0x0002);
+        assert_eq!(with_port.serial_number.as_deref(), Some("192.168.5.5:3240"));
+
+        let tcp: DebugProbeSelector = "tcp:192.168.5.5:4441".parse().unwrap();
+        assert_eq!(tcp.product_id, 0x0001);
+        assert_eq!(tcp.serial_number.as_deref(), Some("192.168.5.5:4441"));
+
+        // The canonical spellings keep working unchanged.
+        let canonical: DebugProbeSelector = "0000:0002:dap.local".parse().unwrap();
+        assert_eq!(canonical, elink);
+        assert!("elaphurelink:".parse::<DebugProbeSelector>().is_err());
+        assert!("tcp:".parse::<DebugProbeSelector>().is_err());
+        assert!("1942:1337:SERIAL".parse::<DebugProbeSelector>().is_ok());
     }
 }
